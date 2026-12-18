@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Cloud, CloudOff } from 'lucide-react';
+import { Cloud, CloudOff, Eraser, X } from 'lucide-react';
+import { toPng } from 'html-to-image';
 import BoardItem from './components/BoardItem';
 import ConnectionsLayer from './components/ConnectionsLayer';
+import DrawingLayer from './components/DrawingLayer';
 import ConnectionBar from './components/ConnectionBar';
 import SelectionBar from './components/SelectionBar';
 import SearchModal from './components/SearchModal';
@@ -17,6 +19,8 @@ import { useAudioRecorder } from './hooks/useAudioRecorder';
 import { supabase } from './utils/supabase';
 import { pushBoardToCloud, syncAllBoards, uploadMediaToStorage } from './utils/cloudSync';
 
+const PEN_COLORS = ['#2563eb', '#ef4444', '#16a34a', '#eab308', '#111827', '#ffffff'];
+
 export default function App() {
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -28,10 +32,17 @@ export default function App() {
   const [activeItemId, setActiveItemId] = useState(null);
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('quadro_dark_mode') === 'true');
 
+  // Estado da Caneta
+  const [isDrawMode, setIsDrawMode] = useState(false);
+  const [penColor, setPenColor] = useState('#2563eb');
+  const [penWidth, setPenWidth] = useState(4);
+  const [currentStroke, setCurrentStroke] = useState(null);
+
   const [user, setUser] = useState(null);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [syncStatus, setSyncStatus] = useState('Local');
 
+  const boardRef = useRef(null);
   const fileInputRef = useRef(null);
   const audioInputRef = useRef(null);
   const videoInputRef = useRef(null);
@@ -52,7 +63,10 @@ export default function App() {
 
   const canvas = useCanvas({
     onBackgroundClick: clearSelections,
-    onEscape: clearSelections,
+    onEscape: () => {
+      clearSelections();
+      setIsDrawMode(false);
+    },
   });
 
   const board = useBoardData({
@@ -128,6 +142,7 @@ export default function App() {
         items: board.items,
         trashItems: board.trashItems,
         connections: board.connections,
+        drawings: board.drawings,
         view: { pan: canvas.pan, scale: canvas.scale },
       });
       setSyncStatus(ok ? 'Sincronizado' : 'Offline');
@@ -141,6 +156,7 @@ export default function App() {
     board.items,
     board.trashItems,
     board.connections,
+    board.drawings,
     canvas.pan,
     canvas.scale,
   ]);
@@ -181,6 +197,83 @@ export default function App() {
     };
   }, [board, saveMediaFile]);
 
+  // Handlers de Desenho Livre
+  const toCanvasPoint = (clientX, clientY) => ({
+    x: (clientX - canvas.pan.x) / canvas.scale,
+    y: (clientY - canvas.pan.y) / canvas.scale,
+  });
+
+  const handleBoardMouseDown = (e) => {
+    if (isDrawMode) {
+      if (e.button !== 0) return;
+      const pt = toCanvasPoint(e.clientX, e.clientY);
+      setCurrentStroke({ id: Date.now().toString(), color: penColor, width: penWidth, points: [pt] });
+      return;
+    }
+    canvas.handleMouseDown(e);
+  };
+
+  const handleBoardMouseMove = (e) => {
+    if (isDrawMode && currentStroke) {
+      const pt = toCanvasPoint(e.clientX, e.clientY);
+      setCurrentStroke((prev) => (prev ? { ...prev, points: [...prev.points, pt] } : null));
+    }
+  };
+
+  const finishStroke = () => {
+    if (currentStroke) {
+      board.addDrawing(currentStroke);
+      setCurrentStroke(null);
+    }
+  };
+
+  const handleBoardTouchStart = (e) => {
+    if (isDrawMode && e.touches.length === 1) {
+      const t = e.touches[0];
+      const pt = toCanvasPoint(t.clientX, t.clientY);
+      setCurrentStroke({ id: Date.now().toString(), color: penColor, width: penWidth, points: [pt] });
+      return;
+    }
+    canvas.handleTouchStart(e);
+  };
+
+  const handleBoardTouchMove = (e) => {
+    if (isDrawMode && currentStroke && e.touches.length === 1) {
+      const t = e.touches[0];
+      const pt = toCanvasPoint(t.clientX, t.clientY);
+      setCurrentStroke((prev) => (prev ? { ...prev, points: [...prev.points, pt] } : null));
+      return;
+    }
+    canvas.handleTouchMove(e);
+  };
+
+  const handleBoardTouchEnd = (e) => {
+    if (isDrawMode && currentStroke) {
+      finishStroke();
+      return;
+    }
+    canvas.handleTouchEnd(e);
+  };
+
+  // Exportar quadro como PNG
+  const handleExportPng = async () => {
+    if (!boardRef.current) return;
+    try {
+      const activeProj = board.projects.find((p) => p.id === board.activeProjectId);
+      const dataUrl = await toPng(boardRef.current, {
+        cacheBust: true,
+        pixelRatio: 2,
+        filter: (node) => !node?.dataset?.exportIgnore,
+      });
+      const link = document.createElement('a');
+      link.download = `${(activeProj?.name || 'quadro').replace(/\s+/g, '_')}.png`;
+      link.href = dataUrl;
+      link.click();
+    } catch {
+      alert('Não foi possível exportar a imagem deste quadro.');
+    }
+  };
+
   const handleFileUpload = (type) => (event) => {
     const file = event.target.files[0];
     if (file) {
@@ -192,6 +285,7 @@ export default function App() {
 
   const handleStartOrFinishConnect = (itemId) => {
     setIsSelectMode(false);
+    setIsDrawMode(false);
     setSelectedIds([]);
     if (!connectingFromId) {
       setConnectingFromId(itemId);
@@ -248,6 +342,7 @@ export default function App() {
 
   return (
     <div
+      ref={boardRef}
       className={`fixed inset-0 overflow-hidden select-none touch-none transition-colors ${
         darkMode ? 'bg-gray-950' : 'bg-gray-50'
       }`}
@@ -255,103 +350,157 @@ export default function App() {
         backgroundImage: `radial-gradient(${darkMode ? '#334155' : '#c1c1c1'} ${1.5 * canvas.scale}px, transparent ${1.5 * canvas.scale}px)`,
         backgroundSize: `${20 * canvas.scale}px ${20 * canvas.scale}px`,
         backgroundPosition: `${canvas.pan.x}px ${canvas.pan.y}px`,
-        cursor: canvas.isPanning ? 'grabbing' : 'grab',
+        cursor: isDrawMode ? 'crosshair' : canvas.isPanning ? 'grabbing' : 'grab',
       }}
-      onMouseDown={canvas.handleMouseDown}
-      onTouchStart={canvas.handleTouchStart}
-      onTouchMove={canvas.handleTouchMove}
-      onTouchEnd={canvas.handleTouchEnd}
+      onMouseDown={handleBoardMouseDown}
+      onMouseMove={handleBoardMouseMove}
+      onMouseUp={finishStroke}
+      onMouseLeave={finishStroke}
+      onTouchStart={handleBoardTouchStart}
+      onTouchMove={handleBoardTouchMove}
+      onTouchEnd={handleBoardTouchEnd}
     >
-      <ProjectBar
-        projects={board.projects}
-        activeProjectId={board.activeProjectId}
-        onSelectProject={(id) => {
-          clearSelections();
-          setIsTrashOpen(false);
-          board.setActiveProjectId(id);
-        }}
-        onCreateProject={board.createProject}
-        onCreateOrganization={board.createOrganization}
-        onRenameOrganization={board.renameOrganization}
-        onChangeOrganization={board.changeProjectOrganization}
-        onRenameProject={board.renameProject}
-        onDeleteProject={board.deleteProject}
-        onExportProject={board.exportProject}
-        onImportProject={board.importProject}
-      />
+      {/* Elementos de interface ignorados na exportação PNG */}
+      <div data-export-ignore="true">
+        <ProjectBar
+          projects={board.projects}
+          activeProjectId={board.activeProjectId}
+          onSelectProject={(id) => {
+            clearSelections();
+            setIsTrashOpen(false);
+            setIsDrawMode(false);
+            board.setActiveProjectId(id);
+          }}
+          onCreateProject={board.createProject}
+          onCreateOrganization={board.createOrganization}
+          onRenameOrganization={board.renameOrganization}
+          onChangeOrganization={board.changeProjectOrganization}
+          onRenameProject={board.renameProject}
+          onDeleteProject={board.deleteProject}
+          onExportProject={board.exportProject}
+          onImportProject={board.importProject}
+        />
 
-      <button
-        onClick={() => setIsAuthOpen(true)}
-        onMouseDown={(e) => e.stopPropagation()}
-        onTouchStart={(e) => e.stopPropagation()}
-        className={`fixed top-16 right-3 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl shadow-md border text-xs font-medium transition ${
-          user
-            ? 'bg-blue-50 text-blue-600 border-blue-200 hover:bg-blue-100'
-            : darkMode
-            ? 'bg-gray-900/90 text-gray-200 border-gray-700 hover:bg-gray-800'
-            : 'bg-white/90 text-gray-600 border-gray-100 hover:bg-gray-50'
-        }`}
-        title="Sincronização na nuvem"
-      >
-        {user ? <Cloud size={16} /> : <CloudOff size={16} />}
-        <span className="hidden md:inline">{user ? syncStatus : 'Entrar'}</span>
-      </button>
-
-      <StatsPanel
-        items={board.items}
-        trashItems={board.trashItems}
-        connections={board.connections}
-      />
-
-      {connectingFromId && (
-        <div
-          onClick={() => setConnectingFromId(null)}
-          className="absolute top-16 md:top-4 left-1/2 -translate-x-1/2 z-50 bg-blue-600 text-white text-xs md:text-sm font-medium px-4 py-2 rounded-full shadow-lg cursor-pointer whitespace-nowrap"
+        <button
+          onClick={() => setIsAuthOpen(true)}
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          className={`fixed top-16 right-3 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl shadow-md border text-xs font-medium transition ${
+            user
+              ? 'bg-blue-50 text-blue-600 border-blue-200 hover:bg-blue-100'
+              : darkMode
+              ? 'bg-gray-900/90 text-gray-200 border-gray-700 hover:bg-gray-800'
+              : 'bg-white/90 text-gray-600 border-gray-100 hover:bg-gray-50'
+          }`}
+          title="Sincronização na nuvem"
         >
-          Toque no item de destino para ligar (ou aqui para cancelar)
-        </div>
-      )}
+          {user ? <Cloud size={16} /> : <CloudOff size={16} />}
+          <span className="hidden md:inline">{user ? syncStatus : 'Entrar'}</span>
+        </button>
 
-      {isSelectMode && selectedIds.length === 0 && (
-        <div
-          onClick={() => setIsSelectMode(false)}
-          className="absolute top-16 md:top-4 left-1/2 -translate-x-1/2 z-50 bg-blue-600 text-white text-xs md:text-sm font-medium px-4 py-2 rounded-full shadow-lg cursor-pointer whitespace-nowrap"
-        >
-          Modo seleção: toque nos itens (ou aqui para sair)
-        </div>
-      )}
+        <StatsPanel
+          items={board.items}
+          trashItems={board.trashItems}
+          connections={board.connections}
+        />
 
-      <SelectionBar
-        selectedCount={selectedIds.length}
-        projects={board.projects}
-        activeProjectId={board.activeProjectId}
-        onMoveToProject={async (targetId) => {
-          if (await board.transferItemsToProject(selectedIds, targetId)) {
+        {isDrawMode && (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className="absolute top-16 md:top-4 left-1/2 -translate-x-1/2 z-50 bg-white/95 backdrop-blur-md px-3 py-2 rounded-2xl shadow-xl border border-gray-200 flex items-center gap-2.5"
+          >
+            <div className="flex items-center gap-1.5">
+              {PEN_COLORS.map((color) => (
+                <button
+                  key={color}
+                  onClick={() => setPenColor(color)}
+                  className={`w-5 h-5 rounded-full border border-gray-300 transition-transform ${
+                    penColor === color ? 'scale-125 ring-2 ring-blue-500' : ''
+                  }`}
+                  style={{ backgroundColor: color }}
+                  title="Cor da caneta"
+                />
+              ))}
+            </div>
+            <div className="w-px h-5 bg-gray-200" />
+            <input
+              type="range"
+              min="2"
+              max="14"
+              value={penWidth}
+              onChange={(e) => setPenWidth(Number(e.target.value))}
+              className="w-16 accent-blue-600"
+              title="Espessura"
+            />
+            <button
+              onClick={board.clearDrawings}
+              className="p-1.5 text-gray-500 hover:text-red-500 rounded-lg transition"
+              title="Limpar desenhos"
+            >
+              <Eraser size={16} />
+            </button>
+            <button
+              onClick={() => setIsDrawMode(false)}
+              className="p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition"
+              title="Sair do modo caneta"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
+
+        {connectingFromId && (
+          <div
+            onClick={() => setConnectingFromId(null)}
+            className="absolute top-16 md:top-4 left-1/2 -translate-x-1/2 z-50 bg-blue-600 text-white text-xs md:text-sm font-medium px-4 py-2 rounded-full shadow-lg cursor-pointer whitespace-nowrap"
+          >
+            Toque no item de destino para ligar (ou aqui para cancelar)
+          </div>
+        )}
+
+        {isSelectMode && selectedIds.length === 0 && (
+          <div
+            onClick={() => setIsSelectMode(false)}
+            className="absolute top-16 md:top-4 left-1/2 -translate-x-1/2 z-50 bg-blue-600 text-white text-xs md:text-sm font-medium px-4 py-2 rounded-full shadow-lg cursor-pointer whitespace-nowrap"
+          >
+            Modo seleção: toque nos itens (ou aqui para sair)
+          </div>
+        )}
+
+        <SelectionBar
+          selectedCount={selectedIds.length}
+          projects={board.projects}
+          activeProjectId={board.activeProjectId}
+          onMoveToProject={async (targetId) => {
+            if (await board.transferItemsToProject(selectedIds, targetId)) {
+              setSelectedIds([]);
+              setIsSelectMode(false);
+            }
+          }}
+          onDeleteSelected={() => {
+            if (board.deleteMultipleItems(selectedIds)) {
+              setSelectedIds([]);
+              setIsSelectMode(false);
+            }
+          }}
+          onClear={() => {
             setSelectedIds([]);
             setIsSelectMode(false);
-          }
-        }}
-        onDeleteSelected={() => {
-          if (board.deleteMultipleItems(selectedIds)) {
-            setSelectedIds([]);
-            setIsSelectMode(false);
-          }
-        }}
-        onClear={() => {
-          setSelectedIds([]);
-          setIsSelectMode(false);
-        }}
-      />
+          }}
+        />
 
-      <ConnectionBar
-        connection={selectedConn}
-        onUpdate={board.updateConnection}
-        onDelete={(id) => {
-          if (board.deleteConnection(id)) setSelectedConnId(null);
-        }}
-        onClose={() => setSelectedConnId(null)}
-      />
+        <ConnectionBar
+          connection={selectedConn}
+          onUpdate={board.updateConnection}
+          onDelete={(id) => {
+            if (board.deleteConnection(id)) setSelectedConnId(null);
+          }}
+          onClose={() => setSelectedConnId(null)}
+        />
+      </div>
 
+      {/* Área do Quadro (exportada no PNG) */}
       <div
         className="pointer-events-none"
         style={{
@@ -365,6 +514,8 @@ export default function App() {
           selectedConnId={selectedConnId}
           onSelectConnection={setSelectedConnId}
         />
+
+        <DrawingLayer drawings={board.drawings} currentStroke={currentStroke} />
 
         {board.items.map((item) => (
           <BoardItem
@@ -392,63 +543,72 @@ export default function App() {
       <input type="file" accept="video/*" ref={videoInputRef} onChange={handleFileUpload('video')} className="hidden" />
       <input type="file" accept="audio/*" ref={audioInputRef} onChange={handleFileUpload('audio')} className="hidden" />
 
-      <Toolbar
-        onAddText={() => board.addItem('text')}
-        onAddChecklist={() => board.addItem('checklist', [])}
-        onTriggerImage={() => fileInputRef.current.click()}
-        onTriggerVideo={() => videoInputRef.current.click()}
-        onTriggerAudio={() => audioInputRef.current.click()}
-        isRecording={isRecording}
-        onStartRecording={async () => {
-          if (await startRecording()) setIsAudioMenuOpen(false);
-        }}
-        onStopRecording={stopRecording}
-        isAudioMenuOpen={isAudioMenuOpen}
-        setIsAudioMenuOpen={setIsAudioMenuOpen}
-        isSelectMode={isSelectMode}
-        onToggleSelectMode={() => {
-          setConnectingFromId(null);
-          setSelectedConnId(null);
-          setIsSelectMode((prev) => {
-            if (prev) setSelectedIds([]);
-            return !prev;
-          });
-        }}
-        onOpenSearch={() => setIsSearchOpen(true)}
-        onUndo={board.undo}
-        canUndo={board.canUndo}
-        trashCount={board.trashItems.length}
-        onOpenTrash={() => setIsTrashOpen(true)}
-        darkMode={darkMode}
-        onToggleDarkMode={() => setDarkMode((prev) => !prev)}
-      />
+      <div data-export-ignore="true">
+        <Toolbar
+          onAddText={() => board.addItem('text')}
+          onAddChecklist={() => board.addItem('checklist', [])}
+          onTriggerImage={() => fileInputRef.current.click()}
+          onTriggerVideo={() => videoInputRef.current.click()}
+          onTriggerAudio={() => audioInputRef.current.click()}
+          isRecording={isRecording}
+          onStartRecording={async () => {
+            if (await startRecording()) setIsAudioMenuOpen(false);
+          }}
+          onStopRecording={stopRecording}
+          isAudioMenuOpen={isAudioMenuOpen}
+          setIsAudioMenuOpen={setIsAudioMenuOpen}
+          isDrawMode={isDrawMode}
+          onToggleDrawMode={() => {
+            clearSelections();
+            setIsDrawMode((prev) => !prev);
+          }}
+          onExportPng={handleExportPng}
+          isSelectMode={isSelectMode}
+          onToggleSelectMode={() => {
+            setIsDrawMode(false);
+            setConnectingFromId(null);
+            setSelectedConnId(null);
+            setIsSelectMode((prev) => {
+              if (prev) setSelectedIds([]);
+              return !prev;
+            });
+          }}
+          onOpenSearch={() => setIsSearchOpen(true)}
+          onUndo={board.undo}
+          canUndo={board.canUndo}
+          trashCount={board.trashItems.length}
+          onOpenTrash={() => setIsTrashOpen(true)}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+        />
 
-      <ZoomBar scale={canvas.scale} onZoom={canvas.handleZoom} onCenter={handleCenterView} />
+        <ZoomBar scale={canvas.scale} onZoom={canvas.handleZoom} onCenter={handleCenterView} />
 
-      <SearchModal
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
-        items={board.items}
-        onSelectItem={handleFocusItem}
-      />
+        <SearchModal
+          isOpen={isSearchOpen}
+          onClose={() => setIsSearchOpen(false)}
+          items={board.items}
+          onSelectItem={handleFocusItem}
+        />
 
-      <AuthModal
-        isOpen={isAuthOpen}
-        onClose={() => setIsAuthOpen(false)}
-        user={user}
-        syncStatus={syncStatus}
-        onSyncNow={handleSyncNow}
-      />
+        <AuthModal
+          isOpen={isAuthOpen}
+          onClose={() => setIsAuthOpen(false)}
+          user={user}
+          syncStatus={syncStatus}
+          onSyncNow={handleSyncNow}
+        />
 
-      <TrashModal
-        isOpen={isTrashOpen}
-        onClose={() => setIsTrashOpen(false)}
-        trashItems={board.trashItems}
-        onRestore={board.restoreItem}
-        onEmptyTrash={() => {
-          if (board.emptyTrash()) setIsTrashOpen(false);
-        }}
-      />
+        <TrashModal
+          isOpen={isTrashOpen}
+          onClose={() => setIsTrashOpen(false)}
+          trashItems={board.trashItems}
+          onRestore={board.restoreItem}
+          onEmptyTrash={() => {
+            if (board.emptyTrash()) setIsTrashOpen(false);
+          }}
+        />
+      </div>
     </div>
   );
 }

@@ -9,6 +9,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
   const [items, setItems] = useState([]);
   const [trashItems, setTrashItems] = useState([]);
   const [connections, setConnections] = useState([]);
+  const [drawings, setDrawings] = useState([]);
   const [history, setHistory] = useState([]);
 
   useEffect(() => {
@@ -40,10 +41,11 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
       setHistory([]);
       localStorage.setItem('quadro_active_project', activeProjectId);
 
-      const [savedItems, savedTrash, savedConns, savedView] = await Promise.all([
+      const [savedItems, savedTrash, savedConns, savedDrawings, savedView] = await Promise.all([
         getDB(`board_${activeProjectId}_items`),
         getDB(`board_${activeProjectId}_trash`),
         getDB(`board_${activeProjectId}_connections`),
+        getDB(`board_${activeProjectId}_drawings`),
         getDB(`board_${activeProjectId}_view`),
       ]);
 
@@ -51,6 +53,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
       setItems(savedItems || []);
       setTrashItems(savedTrash || []);
       setConnections(savedConns || []);
+      setDrawings(savedDrawings || []);
       setPan(savedView?.pan || { x: 0, y: 0 });
       setScale(savedView?.scale || 1);
       setLoadedProjectId(activeProjectId);
@@ -82,13 +85,18 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
 
   useEffect(() => {
     if (!activeProjectId || loadedProjectId !== activeProjectId) return;
+    setDB(`board_${activeProjectId}_drawings`, drawings);
+  }, [drawings, activeProjectId, loadedProjectId]);
+
+  useEffect(() => {
+    if (!activeProjectId || loadedProjectId !== activeProjectId) return;
     const timer = setTimeout(() => setDB(`board_${activeProjectId}_view`, { pan, scale }), 250);
     return () => clearTimeout(timer);
   }, [pan, scale, activeProjectId, loadedProjectId]);
 
   // Histórico (Desfazer)
   const pushHistory = () => {
-    setHistory((prev) => [...prev.slice(-19), { items, connections, trashItems }]);
+    setHistory((prev) => [...prev.slice(-19), { items, connections, trashItems, drawings }]);
   };
 
   const undo = () => {
@@ -97,7 +105,22 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     setItems(last.items);
     setConnections(last.connections);
     setTrashItems(last.trashItems);
+    setDrawings(last.drawings || []);
     setHistory((prev) => prev.slice(0, -1));
+  };
+
+  // CRUD Desenhos
+  const addDrawing = (stroke) => {
+    if (!stroke || !stroke.points || stroke.points.length < 2) return;
+    pushHistory();
+    setDrawings((prev) => [...prev, stroke]);
+  };
+
+  const clearDrawings = () => {
+    if (drawings.length === 0) return;
+    if (!window.confirm('Apagar todos os desenhos deste quadro?')) return;
+    pushHistory();
+    setDrawings([]);
   };
 
   // CRUD Projetos e Organizações
@@ -161,6 +184,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
       deleteDB(`board_${id}_items`),
       deleteDB(`board_${id}_trash`),
       deleteDB(`board_${id}_connections`),
+      deleteDB(`board_${id}_drawings`),
       deleteDB(`board_${id}_view`),
     ]);
   };
@@ -174,6 +198,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
       items,
       trashItems,
       connections,
+      drawings,
       view: { pan, scale },
     };
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
@@ -203,6 +228,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
           setDB(`board_${newId}_items`, data.items || []),
           setDB(`board_${newId}_trash`, data.trashItems || []),
           setDB(`board_${newId}_connections`, data.connections || []),
+          setDB(`board_${newId}_drawings`, data.drawings || []),
           setDB(`board_${newId}_view`, data.view || { pan: { x: 0, y: 0 }, scale: 1 }),
         ]);
 
@@ -342,10 +368,11 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     projects, activeProjectId, setActiveProjectId,
     createProject, createOrganization, renameOrganization, changeProjectOrganization,
     renameProject, deleteProject, exportProject, importProject,
-    items, trashItems, connections,
+    items, trashItems, connections, drawings,
     addItem, updateItem, moveItems, deleteItem, deleteMultipleItems, transferItemsToProject,
     restoreItem, emptyTrash,
     addConnection, updateConnection, deleteConnection,
+    addDrawing, clearDrawings,
     pushHistory, undo, canUndo: history.length > 0,
   };
 }

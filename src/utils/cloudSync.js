@@ -93,6 +93,7 @@ export async function pushBoardToCloud(userId, boardData) {
     items: cleanItems,
     trash_items: cleanTrash,
     connections: boardData.connections || [],
+    drawings: boardData.drawings || [],
     view: boardData.view || { pan: { x: 0, y: 0 }, scale: 1 },
     updated_at: new Date().toISOString(),
   });
@@ -120,10 +121,11 @@ export async function syncAllBoards(userId) {
   // Se a nuvem estiver vazia, envia os quadros locais para lá
   if (!cloudBoards || cloudBoards.length === 0) {
     for (const proj of localProjects) {
-      const [items, trashItems, connections, view] = await Promise.all([
+      const [items, trashItems, connections, drawings, view] = await Promise.all([
         getDB(`board_${proj.id}_items`),
         getDB(`board_${proj.id}_trash`),
         getDB(`board_${proj.id}_connections`),
+        getDB(`board_${proj.id}_drawings`),
         getDB(`board_${proj.id}_view`),
       ]);
       await pushBoardToCloud(userId, {
@@ -133,6 +135,7 @@ export async function syncAllBoards(userId) {
         items,
         trashItems,
         connections,
+        drawings,
         view,
       });
     }
@@ -152,6 +155,7 @@ export async function syncAllBoards(userId) {
       setDB(`board_${b.id}_items`, b.items || []),
       setDB(`board_${b.id}_trash`, b.trash_items || []),
       setDB(`board_${b.id}_connections`, b.connections || []),
+      setDB(`board_${b.id}_drawings`, b.drawings || []),
       setDB(`board_${b.id}_view`, b.view || { pan: { x: 0, y: 0 }, scale: 1 }),
     ]);
   }
