@@ -25,6 +25,8 @@ export default function App() {
   const [selectedConnId, setSelectedConnId] = useState(null);
   const [isSelectMode, setIsSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
+  const [activeItemId, setActiveItemId] = useState(null);
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('quadro_dark_mode') === 'true');
 
   const [user, setUser] = useState(null);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
@@ -33,6 +35,11 @@ export default function App() {
   const fileInputRef = useRef(null);
   const audioInputRef = useRef(null);
   const videoInputRef = useRef(null);
+  const isFirstSyncRef = useRef(true);
+
+  useEffect(() => {
+    localStorage.setItem('quadro_dark_mode', String(darkMode));
+  }, [darkMode]);
 
   const clearSelections = useCallback(() => {
     setIsAudioMenuOpen(false);
@@ -59,7 +66,6 @@ export default function App() {
     board.addItem('audio', audioBase64);
   });
 
-  // Detecta login/logout
   useEffect(() => {
     if (!supabase) return;
     supabase.auth.getSession().then(({ data }) => setUser(data.session?.user ?? null));
@@ -69,7 +75,6 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, []);
 
-  // Puxa quadros da nuvem manualmente
   const handleSyncNow = useCallback(async () => {
     if (!user) return;
     setSyncStatus('Sincronizando...');
@@ -82,9 +87,13 @@ export default function App() {
     }
   }, [user]);
 
-  // Salva automaticamente na nuvem após 1.5s sem mexer
   useEffect(() => {
     if (!user || !board.activeProjectId) return;
+    if (isFirstSyncRef.current) {
+      isFirstSyncRef.current = false;
+      return;
+    }
+
     const activeProj = board.projects.find((p) => p.id === board.activeProjectId);
     if (!activeProj) return;
 
@@ -114,7 +123,6 @@ export default function App() {
     canvas.scale,
   ]);
 
-  // Atalhos: Ctrl+V (colar imagem), Ctrl+Z (desfazer), Ctrl+K (buscar)
   useEffect(() => {
     const handlePaste = (e) => {
       const clipboardItems = e.clipboardData?.items;
@@ -188,6 +196,7 @@ export default function App() {
   const handleFocusItem = (item) => {
     const w = parseInt(item.width, 10) || 250;
     const h = parseInt(item.height, 10) || 200;
+    setActiveItemId(item.id);
     canvas.setScale(1);
     canvas.setPan({
       x: window.innerWidth / 2 - (item.x + w / 2),
@@ -221,9 +230,11 @@ export default function App() {
 
   return (
     <div
-      className="fixed inset-0 bg-gray-50 overflow-hidden select-none touch-none"
+      className={`fixed inset-0 overflow-hidden select-none touch-none transition-colors ${
+        darkMode ? 'bg-gray-950' : 'bg-gray-50'
+      }`}
       style={{
-        backgroundImage: `radial-gradient(#c1c1c1 ${1.5 * canvas.scale}px, transparent ${1.5 * canvas.scale}px)`,
+        backgroundImage: `radial-gradient(${darkMode ? '#334155' : '#c1c1c1'} ${1.5 * canvas.scale}px, transparent ${1.5 * canvas.scale}px)`,
         backgroundSize: `${20 * canvas.scale}px ${20 * canvas.scale}px`,
         backgroundPosition: `${canvas.pan.x}px ${canvas.pan.y}px`,
         cursor: canvas.isPanning ? 'grabbing' : 'grab',
@@ -251,7 +262,6 @@ export default function App() {
         onImportProject={board.importProject}
       />
 
-      {/* Botão da Nuvem */}
       <button
         onClick={() => setIsAuthOpen(true)}
         onMouseDown={(e) => e.stopPropagation()}
@@ -259,6 +269,8 @@ export default function App() {
         className={`fixed top-16 right-3 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl shadow-md border text-xs font-medium transition ${
           user
             ? 'bg-blue-50 text-blue-600 border-blue-200 hover:bg-blue-100'
+            : darkMode
+            ? 'bg-gray-900/90 text-gray-200 border-gray-700 hover:bg-gray-800'
             : 'bg-white/90 text-gray-600 border-gray-100 hover:bg-gray-50'
         }`}
         title="Sincronização na nuvem"
@@ -341,6 +353,9 @@ export default function App() {
             key={item.id}
             item={item}
             scale={canvas.scale}
+            darkMode={darkMode}
+            isActive={activeItemId === item.id}
+            onFocus={() => setActiveItemId(item.id)}
             onUpdate={board.updateItem}
             onDelete={board.deleteItem}
             onActionStart={board.pushHistory}
@@ -361,6 +376,7 @@ export default function App() {
 
       <Toolbar
         onAddText={() => board.addItem('text')}
+        onAddChecklist={() => board.addItem('checklist', [])}
         onTriggerImage={() => fileInputRef.current.click()}
         onTriggerVideo={() => videoInputRef.current.click()}
         onTriggerAudio={() => audioInputRef.current.click()}
@@ -385,6 +401,8 @@ export default function App() {
         canUndo={board.canUndo}
         trashCount={board.trashItems.length}
         onOpenTrash={() => setIsTrashOpen(true)}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((prev) => !prev)}
       />
 
       <ZoomBar scale={canvas.scale} onZoom={canvas.handleZoom} onCenter={handleCenterView} />

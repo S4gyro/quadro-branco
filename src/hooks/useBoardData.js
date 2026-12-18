@@ -220,6 +220,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     pushHistory();
     const dimensions = {
       text: { width: 250, height: 200 },
+      checklist: { width: 260, height: 240 },
       image: { width: 300, height: 350 },
       video: { width: 360, height: 260 },
       audio: { width: 300, height: 145 },
