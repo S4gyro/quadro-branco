@@ -1,16 +1,41 @@
-# React + Vite
+# QuadroBranco
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Quadro branco interativo (PWA) com suporte **offline-first** e sincronização em nuvem. Permite organizar ideias, notas, checklists, mídias e conexões visuais em múltiplos quadros agrupados por organizações.
 
-Currently, two official plugins are available:
+## Funcionalidades
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Canvas infinito:** Zoom, movimentação livre (pan) e centralização rápida.
+- **Organizações e Quadros:** Agrupe quadros em pastas/organizações, renomeie e mova quadros entre elas.
+- **Tipos de cards:** Notas de texto (com cores), Checklists, Imagens (upload ou `Ctrl+V`), Vídeos e Áudios (upload ou gravação direta pelo microfone).
+- **Conexões visuais:** Ligue itens entre si com linhas personalizáveis (cor, texto e estilo tracejado).
+- **Controle de itens:** Travar/destravar cards (cadeado), seleção múltipla, transferência entre quadros, lixeira com restauração e desfazer (`Ctrl+Z`).
+- **Busca rápida:** Encontre qualquer item no quadro com `Ctrl+K`.
+- **Modo Escuro:** Alternância entre tema claro e escuro.
+- **Offline-first + Nuvem:** Salva localmente no navegador (IndexedDB) e sincroniza automaticamente com o Supabase ao fazer login.
+- **Backup:** Exportação e importação de quadros em `.json`.
+- **PWA:** Instalável no celular e no computador.
 
-## React Compiler
+## Tecnologias
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- **Frontend:** React, Vite, Tailwind CSS, Lucide Icons, `react-rnd`
+- **Persistência Local:** IndexedDB
+- **Backend / Auth / Sync:** Supabase (PostgreSQL + RLS)
+- **Hospedagem:** Vercel
 
-## Expanding the Oxlint configuration
+## Como rodar localmente
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+   1. Clone o repositório e instale as dependências:
+   ```bash
+   npm install
+   ```
+   
+2. Crie um arquivo `.env` na raiz do projeto com suas chaves do Supabase:
+   ```env
+   VITE_SUPABASE_URL=sua_url_do_supabase
+   VITE_SUPABASE_ANON_KEY=sua_chave_anon_do_supabase
+   ```
+
+3. Inicie o servidor de desenvolvimento:
+   ```bash
+   npm run dev
+   ```
