@@ -1,7 +1,8 @@
 # QuadroBranco
 
-🔗 **[Acessar o QuadroBranco no navegador](https://quadro-branco-three.vercel.app/)**
 Quadro branco interativo (PWA) com suporte **offline-first** e sincronização em nuvem. Permite organizar ideias, notas, checklists, mídias e conexões visuais em múltiplos quadros agrupados por organizações.
+
+🔗 **[Acessar o QuadroBranco no navegador](https://quadro-branco-three.vercel.app/)**
 
 ## Funcionalidades
 

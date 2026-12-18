@@ -15,7 +15,7 @@ import { useCanvas } from './hooks/useCanvas';
 import { useBoardData } from './hooks/useBoardData';
 import { useAudioRecorder } from './hooks/useAudioRecorder';
 import { supabase } from './utils/supabase';
-import { pushBoardToCloud, syncAllBoards } from './utils/cloudSync';
+import { pushBoardToCloud, syncAllBoards, uploadMediaToStorage } from './utils/cloudSync';
 
 export default function App() {
   const [isTrashOpen, setIsTrashOpen] = useState(false);
@@ -62,8 +62,30 @@ export default function App() {
     setScale: canvas.setScale,
   });
 
+  const saveMediaFile = useCallback(
+    async (type, fileOrDataUrl) => {
+      if (user && navigator.onLine) {
+        setSyncStatus('A enviar...');
+        const publicUrl = await uploadMediaToStorage(user.id, fileOrDataUrl, type);
+        if (publicUrl) {
+          board.addItem(type, publicUrl);
+          return;
+        }
+      }
+
+      if (typeof fileOrDataUrl === 'string') {
+        board.addItem(type, fileOrDataUrl);
+      } else {
+        const reader = new FileReader();
+        reader.onload = (e) => board.addItem(type, e.target.result);
+        reader.readAsDataURL(fileOrDataUrl);
+      }
+    },
+    [user, board]
+  );
+
   const { isRecording, startRecording, stopRecording } = useAudioRecorder((audioBase64) => {
-    board.addItem('audio', audioBase64);
+    saveMediaFile('audio', audioBase64);
   });
 
   useEffect(() => {
@@ -132,9 +154,7 @@ export default function App() {
           e.preventDefault();
           const file = item.getAsFile();
           if (file) {
-            const reader = new FileReader();
-            reader.onload = (ev) => board.addItem('image', ev.target.result);
-            reader.readAsDataURL(file);
+            saveMediaFile('image', file);
           }
           break;
         }
@@ -159,14 +179,12 @@ export default function App() {
       window.removeEventListener('paste', handlePaste);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [board]);
+  }, [board, saveMediaFile]);
 
   const handleFileUpload = (type) => (event) => {
     const file = event.target.files[0];
     if (file) {
-      const reader = new FileReader();
-      reader.onload = (e) => board.addItem(type, e.target.result);
-      reader.readAsDataURL(file);
+      saveMediaFile(type, file);
     }
     event.target.value = null;
     if (type === 'audio') setIsAudioMenuOpen(false);

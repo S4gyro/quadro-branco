@@ -1,19 +1,102 @@
 import { supabase } from './supabase';
 import { getDB, setDB } from './db';
 
+const BUCKET_NAME = 'board-media';
+const MEDIA_TYPES = ['image', 'video', 'audio'];
+
+function dataUrlToBlob(dataUrl) {
+  const [header, base64] = dataUrl.split(',');
+  const mimeMatch = header.match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+function getExtensionFromMime(mime, fallbackType) {
+  if (mime && mime.includes('/')) {
+    const ext = mime.split('/')[1].split(';')[0].replace('jpeg', 'jpg');
+    if (ext) return ext;
+  }
+  if (fallbackType === 'image') return 'png';
+  if (fallbackType === 'video') return 'mp4';
+  if (fallbackType === 'audio') return 'webm';
+  return 'bin';
+}
+
+export async function uploadMediaToStorage(userId, fileOrDataUrl, type = 'image') {
+  if (!supabase || !userId || !navigator.onLine || !fileOrDataUrl) return null;
+
+  try {
+    let blob = fileOrDataUrl;
+    if (typeof fileOrDataUrl === 'string') {
+      if (!fileOrDataUrl.startsWith('data:')) return fileOrDataUrl;
+      blob = dataUrlToBlob(fileOrDataUrl);
+    }
+
+    const ext = getExtensionFromMime(blob.type, type);
+    const fileName = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const filePath = `${userId}/${fileName}`;
+
+    const { error } = await supabase.storage
+      .from(BUCKET_NAME)
+      .upload(filePath, blob, {
+        contentType: blob.type || undefined,
+        upsert: false,
+      });
+
+    if (error) return null;
+
+    const { data } = supabase.storage.from(BUCKET_NAME).getPublicUrl(filePath);
+    return data?.publicUrl || null;
+  } catch {
+    return null;
+  }
+}
+
+async function migrateBase64Items(userId, list = []) {
+  if (!Array.isArray(list) || list.length === 0) return list;
+
+  return Promise.all(
+    list.map(async (item) => {
+      if (
+        MEDIA_TYPES.includes(item.type) &&
+        typeof item.content === 'string' &&
+        item.content.startsWith('data:')
+      ) {
+        const publicUrl = await uploadMediaToStorage(userId, item.content, item.type);
+        if (publicUrl) {
+          return { ...item, content: publicUrl };
+        }
+      }
+      return item;
+    })
+  );
+}
+
 export async function pushBoardToCloud(userId, boardData) {
   if (!supabase || !userId || !navigator.onLine) return false;
+
+  const [cleanItems, cleanTrash] = await Promise.all([
+    migrateBase64Items(userId, boardData.items || []),
+    migrateBase64Items(userId, boardData.trashItems || []),
+  ]);
+
   const { error } = await supabase.from('boards').upsert({
     id: boardData.id,
     user_id: userId,
     name: boardData.name,
     organization: boardData.organization || 'Geral',
-    items: boardData.items || [],
-    trash_items: boardData.trashItems || [],
+    items: cleanItems,
+    trash_items: cleanTrash,
     connections: boardData.connections || [],
     view: boardData.view || { pan: { x: 0, y: 0 }, scale: 1 },
     updated_at: new Date().toISOString(),
   });
+
   return !error;
 }
 
@@ -56,7 +139,7 @@ export async function syncAllBoards(userId) {
     return localProjects;
   }
 
-  // Se já existem quadros na nuvem, baixa e salva no IndexedDB local
+  // Se já existem quadros na nuvem, descarrega e guarda no IndexedDB local
   const mergedProjects = cloudBoards.map((b) => ({
     id: b.id,
     name: b.name,

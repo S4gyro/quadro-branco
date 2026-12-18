@@ -39,6 +39,7 @@ export default function TrashModal({ isOpen, onClose, trashItems, onRestore, onE
                     {item.type === 'image' && `📷 ${item.title || 'Imagem'}`}
                     {item.type === 'video' && `🎬 ${item.title || 'Vídeo'}`}
                     {item.type === 'audio' && `🎵 ${item.title || 'Áudio'}`}
+                    {item.type === 'checklist' && `☑️ ${item.title || 'Checklist'}`}
                     {item.type === 'text' && (item.title || item.content || '(Anotação vazia)')}
                   </span>
                   <button
