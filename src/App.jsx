@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Cloud, CloudOff, Eraser, X } from 'lucide-react';
+import { Cloud, CloudOff } from 'lucide-react';
 import { toPng } from 'html-to-image';
 import BoardItem from './components/BoardItem';
 import ConnectionsLayer from './components/ConnectionsLayer';
 import DrawingLayer from './components/DrawingLayer';
+import DrawingBar from './components/DrawingBar';
 import ConnectionBar from './components/ConnectionBar';
 import SelectionBar from './components/SelectionBar';
 import SearchModal from './components/SearchModal';
@@ -15,15 +16,14 @@ import ProjectBar from './components/ProjectBar';
 import StatsPanel from './components/StatsPanel';
 import { useCanvas } from './hooks/useCanvas';
 import { useBoardData } from './hooks/useBoardData';
+import { useDrawing } from './hooks/useDrawing';
+import { useCloudSync } from './hooks/useCloudSync';
 import { useAudioRecorder } from './hooks/useAudioRecorder';
-import { supabase } from './utils/supabase';
-import { pushBoardToCloud, syncAllBoards, uploadMediaToStorage } from './utils/cloudSync';
-
-const PEN_COLORS = ['#2563eb', '#ef4444', '#16a34a', '#eab308', '#111827', '#ffffff'];
 
 export default function App() {
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isAudioMenuOpen, setIsAudioMenuOpen] = useState(false);
   const [connectingFromId, setConnectingFromId] = useState(null);
   const [selectedConnId, setSelectedConnId] = useState(null);
@@ -32,21 +32,10 @@ export default function App() {
   const [activeItemId, setActiveItemId] = useState(null);
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('quadro_dark_mode') === 'true');
 
-  // Estado da Caneta
-  const [isDrawMode, setIsDrawMode] = useState(false);
-  const [penColor, setPenColor] = useState('#2563eb');
-  const [penWidth, setPenWidth] = useState(4);
-  const [currentStroke, setCurrentStroke] = useState(null);
-
-  const [user, setUser] = useState(null);
-  const [isAuthOpen, setIsAuthOpen] = useState(false);
-  const [syncStatus, setSyncStatus] = useState('Local');
-
   const boardRef = useRef(null);
   const fileInputRef = useRef(null);
   const audioInputRef = useRef(null);
   const videoInputRef = useRef(null);
-  const isFirstSyncRef = useRef(true);
 
   useEffect(() => {
     localStorage.setItem('quadro_dark_mode', String(darkMode));
@@ -63,10 +52,7 @@ export default function App() {
 
   const canvas = useCanvas({
     onBackgroundClick: clearSelections,
-    onEscape: () => {
-      clearSelections();
-      setIsDrawMode(false);
-    },
+    onEscape: clearSelections,
   });
 
   const board = useBoardData({
@@ -76,90 +62,16 @@ export default function App() {
     setScale: canvas.setScale,
   });
 
-  const saveMediaFile = useCallback(
-    async (type, fileOrDataUrl) => {
-      if (user && navigator.onLine) {
-        setSyncStatus('A enviar...');
-        const publicUrl = await uploadMediaToStorage(user.id, fileOrDataUrl, type);
-        if (publicUrl) {
-          board.addItem(type, publicUrl);
-          return;
-        }
-      }
-
-      if (typeof fileOrDataUrl === 'string') {
-        board.addItem(type, fileOrDataUrl);
-      } else {
-        const reader = new FileReader();
-        reader.onload = (e) => board.addItem(type, e.target.result);
-        reader.readAsDataURL(fileOrDataUrl);
-      }
-    },
-    [user, board]
-  );
-
-  const { isRecording, startRecording, stopRecording } = useAudioRecorder((audioBase64) => {
-    saveMediaFile('audio', audioBase64);
+  const drawing = useDrawing({
+    canvas,
+    onAddDrawing: board.addDrawing,
   });
 
-  useEffect(() => {
-    if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => setUser(data.session?.user ?? null));
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
-    });
-    return () => subscription.unsubscribe();
-  }, []);
+  const cloud = useCloudSync({ board, canvas });
 
-  const handleSyncNow = useCallback(async () => {
-    if (!user) return;
-    setSyncStatus('Sincronizando...');
-    const synced = await syncAllBoards(user.id);
-    if (synced) {
-      setSyncStatus('Sincronizado');
-      window.location.reload();
-    } else {
-      setSyncStatus('Offline / Erro');
-    }
-  }, [user]);
-
-  useEffect(() => {
-    if (!user || !board.activeProjectId) return;
-    if (isFirstSyncRef.current) {
-      isFirstSyncRef.current = false;
-      return;
-    }
-
-    const activeProj = board.projects.find((p) => p.id === board.activeProjectId);
-    if (!activeProj) return;
-
-    setSyncStatus('Salvando...');
-    const timer = setTimeout(async () => {
-      const ok = await pushBoardToCloud(user.id, {
-        id: activeProj.id,
-        name: activeProj.name,
-        organization: activeProj.organization || 'Geral',
-        items: board.items,
-        trashItems: board.trashItems,
-        connections: board.connections,
-        drawings: board.drawings,
-        view: { pan: canvas.pan, scale: canvas.scale },
-      });
-      setSyncStatus(ok ? 'Sincronizado' : 'Offline');
-    }, 1500);
-
-    return () => clearTimeout(timer);
-  }, [
-    user,
-    board.activeProjectId,
-    board.projects,
-    board.items,
-    board.trashItems,
-    board.connections,
-    board.drawings,
-    canvas.pan,
-    canvas.scale,
-  ]);
+  const { isRecording, startRecording, stopRecording } = useAudioRecorder((audioBase64) => {
+    cloud.saveMediaFile('audio', audioBase64);
+  });
 
   useEffect(() => {
     const handlePaste = (e) => {
@@ -169,9 +81,7 @@ export default function App() {
         if (item.type.startsWith('image/')) {
           e.preventDefault();
           const file = item.getAsFile();
-          if (file) {
-            saveMediaFile('image', file);
-          }
+          if (file) cloud.saveMediaFile('image', file);
           break;
         }
       }
@@ -195,67 +105,8 @@ export default function App() {
       window.removeEventListener('paste', handlePaste);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [board, saveMediaFile]);
+  }, [board, cloud]);
 
-  // Handlers de Desenho Livre
-  const toCanvasPoint = (clientX, clientY) => ({
-    x: (clientX - canvas.pan.x) / canvas.scale,
-    y: (clientY - canvas.pan.y) / canvas.scale,
-  });
-
-  const handleBoardMouseDown = (e) => {
-    if (isDrawMode) {
-      if (e.button !== 0) return;
-      const pt = toCanvasPoint(e.clientX, e.clientY);
-      setCurrentStroke({ id: Date.now().toString(), color: penColor, width: penWidth, points: [pt] });
-      return;
-    }
-    canvas.handleMouseDown(e);
-  };
-
-  const handleBoardMouseMove = (e) => {
-    if (isDrawMode && currentStroke) {
-      const pt = toCanvasPoint(e.clientX, e.clientY);
-      setCurrentStroke((prev) => (prev ? { ...prev, points: [...prev.points, pt] } : null));
-    }
-  };
-
-  const finishStroke = () => {
-    if (currentStroke) {
-      board.addDrawing(currentStroke);
-      setCurrentStroke(null);
-    }
-  };
-
-  const handleBoardTouchStart = (e) => {
-    if (isDrawMode && e.touches.length === 1) {
-      const t = e.touches[0];
-      const pt = toCanvasPoint(t.clientX, t.clientY);
-      setCurrentStroke({ id: Date.now().toString(), color: penColor, width: penWidth, points: [pt] });
-      return;
-    }
-    canvas.handleTouchStart(e);
-  };
-
-  const handleBoardTouchMove = (e) => {
-    if (isDrawMode && currentStroke && e.touches.length === 1) {
-      const t = e.touches[0];
-      const pt = toCanvasPoint(t.clientX, t.clientY);
-      setCurrentStroke((prev) => (prev ? { ...prev, points: [...prev.points, pt] } : null));
-      return;
-    }
-    canvas.handleTouchMove(e);
-  };
-
-  const handleBoardTouchEnd = (e) => {
-    if (isDrawMode && currentStroke) {
-      finishStroke();
-      return;
-    }
-    canvas.handleTouchEnd(e);
-  };
-
-  // Exportar quadro como PNG
   const handleExportPng = async () => {
     if (!boardRef.current) return;
     try {
@@ -276,16 +127,14 @@ export default function App() {
 
   const handleFileUpload = (type) => (event) => {
     const file = event.target.files[0];
-    if (file) {
-      saveMediaFile(type, file);
-    }
+    if (file) cloud.saveMediaFile(type, file);
     event.target.value = null;
     if (type === 'audio') setIsAudioMenuOpen(false);
   };
 
   const handleStartOrFinishConnect = (itemId) => {
     setIsSelectMode(false);
-    setIsDrawMode(false);
+    drawing.setIsDrawMode(false);
     setSelectedIds([]);
     if (!connectingFromId) {
       setConnectingFromId(itemId);
@@ -350,17 +199,17 @@ export default function App() {
         backgroundImage: `radial-gradient(${darkMode ? '#334155' : '#c1c1c1'} ${1.5 * canvas.scale}px, transparent ${1.5 * canvas.scale}px)`,
         backgroundSize: `${20 * canvas.scale}px ${20 * canvas.scale}px`,
         backgroundPosition: `${canvas.pan.x}px ${canvas.pan.y}px`,
-        cursor: isDrawMode ? 'crosshair' : canvas.isPanning ? 'grabbing' : 'grab',
+        cursor: drawing.isDrawMode ? 'crosshair' : canvas.isPanning ? 'grabbing' : 'grab',
       }}
-      onMouseDown={handleBoardMouseDown}
-      onMouseMove={handleBoardMouseMove}
-      onMouseUp={finishStroke}
-      onMouseLeave={finishStroke}
-      onTouchStart={handleBoardTouchStart}
-      onTouchMove={handleBoardTouchMove}
-      onTouchEnd={handleBoardTouchEnd}
+      onMouseDown={drawing.handleMouseDown}
+      onMouseMove={drawing.handleMouseMove}
+      onMouseUp={drawing.finishStroke}
+      onMouseLeave={drawing.finishStroke}
+      onTouchStart={drawing.handleTouchStart}
+      onTouchMove={drawing.handleTouchMove}
+      onTouchEnd={drawing.handleTouchEnd}
     >
-      {/* Elementos de interface ignorados na exportação PNG */}
+      {/* Interface ignorada na exportação PNG */}
       <div data-export-ignore="true">
         <ProjectBar
           projects={board.projects}
@@ -368,7 +217,7 @@ export default function App() {
           onSelectProject={(id) => {
             clearSelections();
             setIsTrashOpen(false);
-            setIsDrawMode(false);
+            drawing.setIsDrawMode(false);
             board.setActiveProjectId(id);
           }}
           onCreateProject={board.createProject}
@@ -386,7 +235,7 @@ export default function App() {
           onMouseDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
           className={`fixed top-16 right-3 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl shadow-md border text-xs font-medium transition ${
-            user
+            cloud.user
               ? 'bg-blue-50 text-blue-600 border-blue-200 hover:bg-blue-100'
               : darkMode
               ? 'bg-gray-900/90 text-gray-200 border-gray-700 hover:bg-gray-800'
@@ -394,8 +243,8 @@ export default function App() {
           }`}
           title="Sincronização na nuvem"
         >
-          {user ? <Cloud size={16} /> : <CloudOff size={16} />}
-          <span className="hidden md:inline">{user ? syncStatus : 'Entrar'}</span>
+          {cloud.user ? <Cloud size={16} /> : <CloudOff size={16} />}
+          <span className="hidden md:inline">{cloud.user ? cloud.syncStatus : 'Entrar'}</span>
         </button>
 
         <StatsPanel
@@ -404,50 +253,15 @@ export default function App() {
           connections={board.connections}
         />
 
-        {isDrawMode && (
-          <div
-            onMouseDown={(e) => e.stopPropagation()}
-            onTouchStart={(e) => e.stopPropagation()}
-            className="absolute top-16 md:top-4 left-1/2 -translate-x-1/2 z-50 bg-white/95 backdrop-blur-md px-3 py-2 rounded-2xl shadow-xl border border-gray-200 flex items-center gap-2.5"
-          >
-            <div className="flex items-center gap-1.5">
-              {PEN_COLORS.map((color) => (
-                <button
-                  key={color}
-                  onClick={() => setPenColor(color)}
-                  className={`w-5 h-5 rounded-full border border-gray-300 transition-transform ${
-                    penColor === color ? 'scale-125 ring-2 ring-blue-500' : ''
-                  }`}
-                  style={{ backgroundColor: color }}
-                  title="Cor da caneta"
-                />
-              ))}
-            </div>
-            <div className="w-px h-5 bg-gray-200" />
-            <input
-              type="range"
-              min="2"
-              max="14"
-              value={penWidth}
-              onChange={(e) => setPenWidth(Number(e.target.value))}
-              className="w-16 accent-blue-600"
-              title="Espessura"
-            />
-            <button
-              onClick={board.clearDrawings}
-              className="p-1.5 text-gray-500 hover:text-red-500 rounded-lg transition"
-              title="Limpar desenhos"
-            >
-              <Eraser size={16} />
-            </button>
-            <button
-              onClick={() => setIsDrawMode(false)}
-              className="p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition"
-              title="Sair do modo caneta"
-            >
-              <X size={16} />
-            </button>
-          </div>
+        {drawing.isDrawMode && (
+          <DrawingBar
+            penColor={drawing.penColor}
+            setPenColor={drawing.setPenColor}
+            penWidth={drawing.penWidth}
+            setPenWidth={drawing.setPenWidth}
+            onClear={board.clearDrawings}
+            onClose={() => drawing.setIsDrawMode(false)}
+          />
         )}
 
         {connectingFromId && (
@@ -500,7 +314,7 @@ export default function App() {
         />
       </div>
 
-      {/* Área do Quadro (exportada no PNG) */}
+      {/* Área do Quadro */}
       <div
         className="pointer-events-none"
         style={{
@@ -515,7 +329,7 @@ export default function App() {
           onSelectConnection={setSelectedConnId}
         />
 
-        <DrawingLayer drawings={board.drawings} currentStroke={currentStroke} />
+        <DrawingLayer drawings={board.drawings} currentStroke={drawing.currentStroke} />
 
         {board.items.map((item) => (
           <BoardItem
@@ -557,15 +371,15 @@ export default function App() {
           onStopRecording={stopRecording}
           isAudioMenuOpen={isAudioMenuOpen}
           setIsAudioMenuOpen={setIsAudioMenuOpen}
-          isDrawMode={isDrawMode}
+          isDrawMode={drawing.isDrawMode}
           onToggleDrawMode={() => {
             clearSelections();
-            setIsDrawMode((prev) => !prev);
+            drawing.setIsDrawMode((prev) => !prev);
           }}
           onExportPng={handleExportPng}
           isSelectMode={isSelectMode}
           onToggleSelectMode={() => {
-            setIsDrawMode(false);
+            drawing.setIsDrawMode(false);
             setConnectingFromId(null);
             setSelectedConnId(null);
             setIsSelectMode((prev) => {
@@ -594,9 +408,9 @@ export default function App() {
         <AuthModal
           isOpen={isAuthOpen}
           onClose={() => setIsAuthOpen(false)}
-          user={user}
-          syncStatus={syncStatus}
-          onSyncNow={handleSyncNow}
+          user={cloud.user}
+          syncStatus={cloud.syncStatus}
+          onSyncNow={cloud.handleSyncNow}
         />
 
         <TrashModal
