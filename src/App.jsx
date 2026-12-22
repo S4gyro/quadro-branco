@@ -14,6 +14,7 @@ import ZoomBar from './components/ZoomBar';
 import TrashModal from './components/TrashModal';
 import ProjectBar from './components/ProjectBar';
 import StatsPanel from './components/StatsPanel';
+import InstallPwaButton from './components/InstallPwaButton';
 import { useCanvas } from './hooks/useCanvas';
 import { useBoardData } from './hooks/useBoardData';
 import { useDrawing } from './hooks/useDrawing';
@@ -225,16 +226,33 @@ export default function App() {
           onRenameOrganization={board.renameOrganization}
           onChangeOrganization={board.changeProjectOrganization}
           onRenameProject={board.renameProject}
-          onDeleteProject={board.deleteProject}
+          onDeleteProject={async (id) => {
+            if (await board.deleteProject(id)) {
+              cloud.deleteCloudBoard(id);
+            }
+          }}
           onExportProject={board.exportProject}
           onImportProject={board.importProject}
         />
+
+        <div
+          className="fixed top-3 right-3 md:top-4 md:right-6 z-50 flex items-center gap-1.5"
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+        >
+          <InstallPwaButton darkMode={darkMode} />
+          <StatsPanel
+            items={board.items}
+            trashItems={board.trashItems}
+            connections={board.connections}
+          />
+        </div>
 
         <button
           onClick={() => setIsAuthOpen(true)}
           onMouseDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
-          className={`fixed top-16 right-3 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl shadow-md border text-xs font-medium transition ${
+          className={`fixed top-16 right-3 md:right-6 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl shadow-md border text-xs font-medium transition ${
             cloud.user
               ? 'bg-blue-50 text-blue-600 border-blue-200 hover:bg-blue-100'
               : darkMode
@@ -246,12 +264,6 @@ export default function App() {
           {cloud.user ? <Cloud size={16} /> : <CloudOff size={16} />}
           <span className="hidden md:inline">{cloud.user ? cloud.syncStatus : 'Entrar'}</span>
         </button>
-
-        <StatsPanel
-          items={board.items}
-          trashItems={board.trashItems}
-          connections={board.connections}
-        />
 
         {drawing.isDrawMode && (
           <DrawingBar

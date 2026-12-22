@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { getDB, setDB, deleteDB } from '../utils/db';
 
 export function useBoardData({ pan, scale, setPan, setScale }) {
@@ -11,6 +11,20 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
   const [connections, setConnections] = useState([]);
   const [drawings, setDrawings] = useState([]);
   const [history, setHistory] = useState([]);
+  const [changeVersion, setChangeVersion] = useState(0);
+
+  const activeProjectIdRef = useRef(null);
+  activeProjectIdRef.current = activeProjectId;
+
+  const markChanged = useCallback(() => {
+    setChangeVersion((v) => v + 1);
+  }, []);
+
+  const markProjectDirty = useCallback((projectId) => {
+    if (!projectId) return;
+    setDB(`board_${projectId}_updated_at`, new Date().toISOString());
+    setDB(`board_${projectId}_dirty`, true);
+  }, []);
 
   useEffect(() => {
     async function initProjects() {
@@ -63,6 +77,40 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     return () => { cancelled = true; };
   }, [activeProjectId, setPan, setScale]);
 
+  // Recarrega do IndexedDB em memória (usado após pull da nuvem, sem reload da página)
+  const reloadFromLocal = useCallback(async () => {
+    let savedProjects = await getDB('quadro_projects');
+    if (!savedProjects || savedProjects.length === 0) return;
+
+    savedProjects = savedProjects.map((p) => ({
+      ...p,
+      organization: p.organization || 'Geral',
+    }));
+    setProjects(savedProjects);
+
+    const currentId = activeProjectIdRef.current;
+    const targetId = savedProjects.some((p) => p.id === currentId)
+      ? currentId
+      : savedProjects[0].id;
+
+    if (targetId !== currentId) {
+      setActiveProjectId(targetId);
+      return;
+    }
+
+    const [savedItems, savedTrash, savedConns, savedDrawings] = await Promise.all([
+      getDB(`board_${targetId}_items`),
+      getDB(`board_${targetId}_trash`),
+      getDB(`board_${targetId}_connections`),
+      getDB(`board_${targetId}_drawings`),
+    ]);
+
+    setItems(savedItems || []);
+    setTrashItems(savedTrash || []);
+    setConnections(savedConns || []);
+    setDrawings(savedDrawings || []);
+  }, []);
+
   useEffect(() => {
     if (projects.length > 0) setDB('quadro_projects', projects);
   }, [projects]);
@@ -94,6 +142,15 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     return () => clearTimeout(timer);
   }, [pan, scale, activeProjectId, loadedProjectId]);
 
+  // Marca data de edição local quando o usuário faz alteração real
+  useEffect(() => {
+    if (changeVersion === 0 || !activeProjectId || loadedProjectId !== activeProjectId) return;
+    const timer = setTimeout(() => {
+      markProjectDirty(activeProjectId);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [changeVersion, activeProjectId, loadedProjectId, markProjectDirty]);
+
   // Histórico (Desfazer)
   const pushHistory = () => {
     setHistory((prev) => [...prev.slice(-19), { items, connections, trashItems, drawings }]);
@@ -107,6 +164,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     setTrashItems(last.trashItems);
     setDrawings(last.drawings || []);
     setHistory((prev) => prev.slice(0, -1));
+    markChanged();
   };
 
   // CRUD Desenhos
@@ -114,6 +172,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     if (!stroke || !stroke.points || stroke.points.length < 2) return;
     pushHistory();
     setDrawings((prev) => [...prev, stroke]);
+    markChanged();
   };
 
   const clearDrawings = () => {
@@ -121,6 +180,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     if (!window.confirm('Apagar todos os desenhos deste quadro?')) return;
     pushHistory();
     setDrawings([]);
+    markChanged();
   };
 
   // CRUD Projetos e Organizações
@@ -134,8 +194,10 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     if (!name || !name.trim()) return;
 
     const newProj = { id: Date.now().toString(), name: name.trim(), organization: orgName };
+    markProjectDirty(newProj.id);
     setProjects((prev) => [...prev, newProj]);
     setActiveProjectId(newProj.id);
+    markChanged();
   };
 
   const createOrganization = () => {
@@ -145,36 +207,46 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     if (!boardName || !boardName.trim()) return;
 
     const newProj = { id: Date.now().toString(), name: boardName.trim(), organization: orgName.trim() };
+    markProjectDirty(newProj.id);
     setProjects((prev) => [...prev, newProj]);
     setActiveProjectId(newProj.id);
+    markChanged();
   };
 
   const renameOrganization = (oldOrgName) => {
     const newOrgName = window.prompt('Novo nome da organização:', oldOrgName);
     if (!newOrgName || !newOrgName.trim() || newOrgName.trim() === oldOrgName) return;
+    projects.forEach((p) => {
+      if ((p.organization || 'Geral') === oldOrgName) markProjectDirty(p.id);
+    });
     setProjects((prev) =>
       prev.map((p) => ((p.organization || 'Geral') === oldOrgName ? { ...p, organization: newOrgName.trim() } : p))
     );
+    markChanged();
   };
 
   const changeProjectOrganization = (id) => {
     const target = projects.find((p) => p.id === id);
     const orgName = window.prompt('Mover quadro para qual organização?', target?.organization || 'Geral');
     if (!orgName || !orgName.trim()) return;
+    markProjectDirty(id);
     setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, organization: orgName.trim() } : p)));
+    markChanged();
   };
 
   const renameProject = (id) => {
     const target = projects.find((p) => p.id === id);
     const name = window.prompt('Novo nome do quadro:', target?.name || '');
     if (!name || !name.trim()) return;
+    markProjectDirty(id);
     setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, name: name.trim() } : p)));
+    markChanged();
   };
 
   const deleteProject = async (id) => {
-    if (projects.length <= 1) return;
+    if (projects.length <= 1) return false;
     const target = projects.find((p) => p.id === id);
-    if (!window.confirm(`Excluir o quadro "${target?.name}" permanentemente?`)) return;
+    if (!window.confirm(`Excluir o quadro "${target?.name}" permanentemente?`)) return false;
 
     const remaining = projects.filter((p) => p.id !== id);
     setProjects(remaining);
@@ -186,7 +258,10 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
       deleteDB(`board_${id}_connections`),
       deleteDB(`board_${id}_drawings`),
       deleteDB(`board_${id}_view`),
+      deleteDB(`board_${id}_updated_at`),
+      deleteDB(`board_${id}_dirty`),
     ]);
+    return true;
   };
 
   // Backup (.json)
@@ -230,10 +305,13 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
           setDB(`board_${newId}_connections`, data.connections || []),
           setDB(`board_${newId}_drawings`, data.drawings || []),
           setDB(`board_${newId}_view`, data.view || { pan: { x: 0, y: 0 }, scale: 1 }),
+          setDB(`board_${newId}_updated_at`, new Date().toISOString()),
+          setDB(`board_${newId}_dirty`, true),
         ]);
 
         setProjects((prev) => [...prev, newProj]);
         setActiveProjectId(newId);
+        markChanged();
       } catch {
         alert('Arquivo de backup inválido.');
       }
@@ -262,10 +340,12 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
       height: dimensions[type].height,
     };
     setItems((prev) => [...prev, newItem]);
+    markChanged();
   };
 
   const updateItem = (id, newProps) => {
     setItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...newProps } : item)));
+    markChanged();
   };
 
   const moveItems = (ids, dx, dy) => {
@@ -273,6 +353,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     setItems((prev) =>
       prev.map((item) => (ids.includes(item.id) ? { ...item, x: item.x + dx, y: item.y + dy } : item))
     );
+    markChanged();
   };
 
   const deleteItem = (id) => {
@@ -282,6 +363,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
         pushHistory();
         setTrashItems((prev) => (prev.some((i) => i.id === id) ? prev : [...prev, target]));
         setItems((prev) => prev.filter((item) => item.id !== id));
+        markChanged();
       }
     }
   };
@@ -297,6 +379,7 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
       return [...prev, ...toDelete.filter((i) => !existingIds.has(i.id))];
     });
     setItems((prev) => prev.filter((item) => !ids.includes(item.id)));
+    markChanged();
     return true;
   };
 
@@ -315,10 +398,13 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     await Promise.all([
       setDB(`board_${targetProjectId}_items`, [...(targetItems || []), ...itemsToMove]),
       setDB(`board_${targetProjectId}_connections`, [...(targetConns || []), ...connsToMove]),
+      setDB(`board_${targetProjectId}_updated_at`, new Date().toISOString()),
+      setDB(`board_${targetProjectId}_dirty`, true),
     ]);
 
     setItems((prev) => prev.filter((item) => !ids.includes(item.id)));
     setConnections((prev) => prev.filter((c) => !ids.includes(c.from) && !ids.includes(c.to)));
+    markChanged();
     return true;
   };
 
@@ -328,12 +414,14 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
       pushHistory();
       setItems((prev) => (prev.some((i) => i.id === id) ? prev : [...prev, target]));
       setTrashItems((prev) => prev.filter((item) => item.id !== id));
+      markChanged();
     }
   };
 
   const emptyTrash = () => {
     if (window.confirm('Isso apagará os itens permanentemente. Continuar?')) {
       setTrashItems([]);
+      markChanged();
       return true;
     }
     return false;
@@ -348,24 +436,27 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     pushHistory();
     const newId = Date.now().toString();
     setConnections((prev) => [...prev, { id: newId, from, to, color: '#60a5fa', label: '', dashed: false }]);
+    markChanged();
     return newId;
   };
 
   const updateConnection = (id, newProps) => {
     setConnections((prev) => prev.map((c) => (c.id === id ? { ...c, ...newProps } : c)));
+    markChanged();
   };
 
   const deleteConnection = (id) => {
     if (window.confirm('Remover esta ligação?')) {
       pushHistory();
       setConnections((prev) => prev.filter((c) => c.id !== id));
+      markChanged();
       return true;
     }
     return false;
   };
 
   return {
-    projects, activeProjectId, setActiveProjectId,
+    projects, activeProjectId, loadedProjectId, setActiveProjectId,
     createProject, createOrganization, renameOrganization, changeProjectOrganization,
     renameProject, deleteProject, exportProject, importProject,
     items, trashItems, connections, drawings,
@@ -374,5 +465,6 @@ export function useBoardData({ pan, scale, setPan, setScale }) {
     addConnection, updateConnection, deleteConnection,
     addDrawing, clearDrawings,
     pushHistory, undo, canUndo: history.length > 0,
+    changeVersion, reloadFromLocal,
   };
 }

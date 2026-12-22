@@ -14,15 +14,15 @@ Quadro branco interativo (PWA) com suporte **offline-first** e sincronização e
 - **Controle de itens:** Travar/destravar cards (cadeado), foco automático de camadas, seleção múltipla, transferência entre quadros, lixeira com restauração e desfazer (`Ctrl+Z`).
 - **Busca rápida:** Encontre qualquer item no quadro com `Ctrl+K`.
 - **Modo Escuro:** Alternância entre tema claro e escuro.
-- **Offline-first + Nuvem:** Salva localmente no navegador (IndexedDB) e sincroniza automaticamente com o Supabase (Banco + Storage para mídias).
+- **Offline-first + Nuvem:** Salva localmente no navegador (IndexedDB) e sincroniza automaticamente em tempo real com o Supabase (Banco + Storage + Realtime) direto na memória — sem recarregar a página e priorizando sempre a alteração mais recente.
 - **Exportação e Backup:** Salve o quadro como imagem (**PNG**) ou exporte/importe backups em `.json`.
-- **PWA:** Instalável no celular e no computador.
+- **PWA:** Instalável no celular e no computador, com botão rápido de instalação no canto superior direito (e guia para iOS).
 
 ## Tecnologias
 
 - **Frontend:** React, Vite, Tailwind CSS, Lucide Icons, `react-rnd`, `html-to-image`
 - **Persistência Local:** IndexedDB
-- **Backend / Auth / Storage:** Supabase (PostgreSQL + RLS + Storage)
+- **Backend / Auth / Storage:** Supabase (PostgreSQL + RLS + Storage + Realtime)
 - **Hospedagem:** Vercel
 
 ## Próximos passos (Ideias)

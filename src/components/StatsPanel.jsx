@@ -17,7 +17,6 @@ export default function StatsPanel({ items, trashItems, connections }) {
     grandTotal: 0,
   });
 
-  // Só recalcula 600ms após parar de mexer (elimina o lag no celular)
   useEffect(() => {
     const timer = setTimeout(() => {
       const itemSizes = items.map((item) => ({
@@ -56,11 +55,7 @@ export default function StatsPanel({ items, trashItems, connections }) {
   };
 
   return (
-    <div
-      className="absolute top-3 right-3 md:top-4 md:right-6 z-50 flex flex-col items-end"
-      onMouseDown={(e) => e.stopPropagation()}
-      onTouchStart={(e) => e.stopPropagation()}
-    >
+    <div className="relative flex flex-col items-end">
       <button
         onClick={() => setIsOpen((prev) => !prev)}
         className="flex items-center gap-2 bg-white/95 backdrop-blur-md px-3 py-2 rounded-2xl shadow-lg border border-gray-200 hover:bg-gray-50 transition text-gray-700 text-xs font-semibold"
@@ -72,7 +67,7 @@ export default function StatsPanel({ items, trashItems, connections }) {
       </button>
 
       {isOpen && (
-        <div className="mt-2 bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-gray-200 p-3.5 w-72 text-xs text-gray-700 flex flex-col gap-3">
+        <div className="absolute right-0 top-full mt-2 bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-gray-200 p-3.5 w-72 text-xs text-gray-700 flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-2">
             <div className="bg-gray-50 p-2 rounded-xl border border-gray-100">
               <div className="text-gray-400 text-[11px]">Itens no quadro</div>

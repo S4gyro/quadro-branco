@@ -1,37 +1,112 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../utils/supabase';
-import { pushBoardToCloud, syncAllBoards, uploadMediaToStorage } from '../utils/cloudSync';
+import {
+  pushBoardToCloud,
+  syncAllBoards,
+  uploadMediaToStorage,
+  deleteBoardFromCloud,
+} from '../utils/cloudSync';
 
 export function useCloudSync({ board, canvas }) {
   const [user, setUser] = useState(null);
   const [syncStatus, setSyncStatus] = useState('Local');
-  const isFirstSyncRef = useRef(true);
+  const [isInitialSyncDone, setIsInitialSyncDone] = useState(false);
+
   const lastPushRef = useRef(0);
+  const lastSyncedVersionRef = useRef(0);
+  const isPullingRef = useRef(false);
+
+  const canvasRef = useRef(canvas);
+  canvasRef.current = canvas;
+
+  const reloadFromLocalRef = useRef(board.reloadFromLocal);
+  reloadFromLocalRef.current = board.reloadFromLocal;
 
   // Monitora login/logout
   useEffect(() => {
     if (!supabase) return;
     supabase.auth.getSession().then(({ data }) => setUser(data.session?.user ?? null));
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
+      const nextUser = session?.user ?? null;
+      setUser(nextUser);
+      if (!nextUser) {
+        setIsInitialSyncDone(false);
+        setSyncStatus('Local');
+      }
     });
     return () => subscription.unsubscribe();
   }, []);
 
-  // Sincronização manual
+  // Baixa novidades da nuvem e atualiza a tela em memória (sem reload)
+  const pullFromCloud = useCallback(async (targetUser, { forceReload = false } = {}) => {
+    if (!targetUser || isPullingRef.current) return false;
+    if (!navigator.onLine) {
+      setSyncStatus('Offline');
+      return false;
+    }
+
+    isPullingRef.current = true;
+    setSyncStatus('Sincronizando...');
+    try {
+      const result = await syncAllBoards(targetUser.id);
+      if (result) {
+        if (result.hasChanges || forceReload) {
+          await reloadFromLocalRef.current();
+        }
+        setSyncStatus('Sincronizado');
+        return true;
+      }
+      setSyncStatus('Offline / Erro');
+      return false;
+    } finally {
+      isPullingRef.current = false;
+    }
+  }, []);
+
+  // Pull inicial ao abrir/logar antes de liberar envios automáticos
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+
+    async function runInitialSync() {
+      setIsInitialSyncDone(false);
+      await pullFromCloud(user, { forceReload: true });
+      if (active) setIsInitialSyncDone(true);
+    }
+
+    runInitialSync();
+    return () => { active = false; };
+  }, [user, pullFromCloud]);
+
+  // Sincronização manual (botão no modal)
   const handleSyncNow = useCallback(async () => {
     if (!user) return;
-    setSyncStatus('Sincronizando...');
-    const synced = await syncAllBoards(user.id);
-    if (synced) {
-      setSyncStatus('Sincronizado');
-      window.location.reload();
-    } else {
-      setSyncStatus('Offline / Erro');
-    }
-  }, [user]);
+    await pullFromCloud(user, { forceReload: true });
+  }, [user, pullFromCloud]);
 
-  // Escuta alterações feitas em outros dispositivos (Supabase Realtime)
+  // Puxa novidades ao voltar para a aba ou reconectar na internet
+  useEffect(() => {
+    if (!user) return;
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        pullFromCloud(user);
+      }
+    };
+
+    const handleOnline = () => {
+      pullFromCloud(user);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [user, pullFromCloud]);
+
+  // Escuta alterações de outros dispositivos (Supabase Realtime)
   useEffect(() => {
     if (!supabase || !user) return;
 
@@ -41,11 +116,8 @@ export function useCloudSync({ board, canvas }) {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'boards', filter: `user_id=eq.${user.id}` },
         async () => {
-          // Ignora o próprio salvamento recente para evitar loop
           if (Date.now() - lastPushRef.current < 3500) return;
-          setSyncStatus('Atualizando...');
-          const synced = await syncAllBoards(user.id);
-          if (synced) window.location.reload();
+          await pullFromCloud(user);
         }
       )
       .subscribe();
@@ -53,20 +125,27 @@ export function useCloudSync({ board, canvas }) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user]);
+  }, [user, pullFromCloud]);
 
-  // Envio automático para a nuvem após alterações locais
+  // Envio automático para a nuvem SOMENTE após edição real do usuário
   useEffect(() => {
-    if (!user || !board.activeProjectId) return;
-    if (isFirstSyncRef.current) {
-      isFirstSyncRef.current = false;
+    if (
+      !user ||
+      !isInitialSyncDone ||
+      !board.activeProjectId ||
+      board.loadedProjectId !== board.activeProjectId
+    ) {
       return;
     }
+
+    if (board.changeVersion <= lastSyncedVersionRef.current) return;
 
     const activeProj = board.projects.find((p) => p.id === board.activeProjectId);
     if (!activeProj) return;
 
+    const versionToSync = board.changeVersion;
     setSyncStatus('Salvando...');
+
     const timer = setTimeout(async () => {
       lastPushRef.current = Date.now();
       const ok = await pushBoardToCloud(user.id, {
@@ -77,23 +156,40 @@ export function useCloudSync({ board, canvas }) {
         trashItems: board.trashItems,
         connections: board.connections,
         drawings: board.drawings,
-        view: { pan: canvas.pan, scale: canvas.scale },
+        view: { pan: canvasRef.current.pan, scale: canvasRef.current.scale },
       });
-      setSyncStatus(ok ? 'Sincronizado' : 'Offline');
+      lastPushRef.current = Date.now();
+      if (ok) {
+        lastSyncedVersionRef.current = versionToSync;
+        setSyncStatus('Sincronizado');
+      } else {
+        setSyncStatus('Offline');
+      }
     }, 1500);
 
     return () => clearTimeout(timer);
   }, [
     user,
+    isInitialSyncDone,
+    board.changeVersion,
     board.activeProjectId,
+    board.loadedProjectId,
     board.projects,
     board.items,
     board.trashItems,
     board.connections,
     board.drawings,
-    canvas.pan,
-    canvas.scale,
   ]);
+
+  // Excluir quadro também na nuvem
+  const deleteCloudBoard = useCallback(
+    async (boardId) => {
+      if (!user) return;
+      lastPushRef.current = Date.now();
+      await deleteBoardFromCloud(user.id, boardId);
+    },
+    [user]
+  );
 
   // Upload de mídia (Storage se online, Base64 se offline)
   const saveMediaFile = useCallback(
@@ -118,5 +214,5 @@ export function useCloudSync({ board, canvas }) {
     [user, board]
   );
 
-  return { user, syncStatus, handleSyncNow, saveMediaFile };
+  return { user, syncStatus, handleSyncNow, saveMediaFile, deleteCloudBoard };
 }

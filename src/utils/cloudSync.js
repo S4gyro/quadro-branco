@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import { getDB, setDB } from './db';
+import { getDB, setDB, deleteDB } from './db';
 
 const BUCKET_NAME = 'board-media';
 const MEDIA_TYPES = ['image', 'video', 'audio'];
@@ -85,6 +85,8 @@ export async function pushBoardToCloud(userId, boardData) {
     migrateBase64Items(userId, boardData.trashItems || []),
   ]);
 
+  const updatedAt = boardData.updatedAt || new Date().toISOString();
+
   const { error } = await supabase.from('boards').upsert({
     id: boardData.id,
     user_id: userId,
@@ -95,8 +97,15 @@ export async function pushBoardToCloud(userId, boardData) {
     connections: boardData.connections || [],
     drawings: boardData.drawings || [],
     view: boardData.view || { pan: { x: 0, y: 0 }, scale: 1 },
-    updated_at: new Date().toISOString(),
+    updated_at: updatedAt,
   });
+
+  if (!error) {
+    await Promise.all([
+      setDB(`board_${boardData.id}_updated_at`, updatedAt),
+      setDB(`board_${boardData.id}_dirty`, false),
+    ]);
+  }
 
   return !error;
 }
@@ -121,6 +130,104 @@ export async function syncAllBoards(userId) {
   // Se a nuvem estiver vazia, envia os quadros locais para lá
   if (!cloudBoards || cloudBoards.length === 0) {
     for (const proj of localProjects) {
+      const [items, trashItems, connections, drawings, view, updatedAt] = await Promise.all([
+        getDB(`board_${proj.id}_items`),
+        getDB(`board_${proj.id}_trash`),
+        getDB(`board_${proj.id}_connections`),
+        getDB(`board_${proj.id}_drawings`),
+        getDB(`board_${proj.id}_view`),
+        getDB(`board_${proj.id}_updated_at`),
+      ]);
+      await pushBoardToCloud(userId, {
+        id: proj.id,
+        name: proj.name,
+        organization: proj.organization || 'Geral',
+        items,
+        trashItems,
+        connections,
+        drawings,
+        view,
+        updatedAt: updatedAt || new Date().toISOString(),
+      });
+    }
+    return { projects: localProjects, hasChanges: false };
+  }
+
+  let hasChanges = false;
+  const cloudMap = new Map(cloudBoards.map((b) => [b.id, b]));
+  const mergedProjects = [];
+
+  // 1. Compara cada quadro da nuvem com o local usando data + flag dirty
+  for (const b of cloudBoards) {
+    const [localUpdatedAt, localDirty] = await Promise.all([
+      getDB(`board_${b.id}_updated_at`),
+      getDB(`board_${b.id}_dirty`),
+    ]);
+
+    const cloudTime = Date.parse(b.updated_at || '') || 0;
+    const localTime = Date.parse(localUpdatedAt || '') || 0;
+
+    if (localDirty && localTime > cloudTime) {
+      // Edição local offline mais recente: envia para a nuvem
+      const localProj = localProjects.find((p) => p.id === b.id);
+      const [items, trashItems, connections, drawings, view] = await Promise.all([
+        getDB(`board_${b.id}_items`),
+        getDB(`board_${b.id}_trash`),
+        getDB(`board_${b.id}_connections`),
+        getDB(`board_${b.id}_drawings`),
+        getDB(`board_${b.id}_view`),
+      ]);
+
+      await pushBoardToCloud(userId, {
+        id: b.id,
+        name: localProj?.name || b.name,
+        organization: localProj?.organization || b.organization || 'Geral',
+        items,
+        trashItems,
+        connections,
+        drawings,
+        view,
+        updatedAt: localUpdatedAt,
+      });
+
+      mergedProjects.push({
+        id: b.id,
+        name: localProj?.name || b.name,
+        organization: localProj?.organization || b.organization || 'Geral',
+      });
+    } else {
+      // Nuvem é mais recente (ou dispositivo abriu depois de editado em outro)
+      if (!localUpdatedAt || cloudTime !== localTime) {
+        await Promise.all([
+          setDB(`board_${b.id}_items`, b.items || []),
+          setDB(`board_${b.id}_trash`, b.trash_items || []),
+          setDB(`board_${b.id}_connections`, b.connections || []),
+          setDB(`board_${b.id}_drawings`, b.drawings || []),
+          setDB(`board_${b.id}_view`, b.view || { pan: { x: 0, y: 0 }, scale: 1 }),
+          setDB(`board_${b.id}_updated_at`, b.updated_at || new Date().toISOString()),
+          setDB(`board_${b.id}_dirty`, false),
+        ]);
+        hasChanges = true;
+      }
+
+      mergedProjects.push({
+        id: b.id,
+        name: b.name,
+        organization: b.organization || 'Geral',
+      });
+    }
+  }
+
+  // 2. Quadros que só existem localmente: sobe se foi criado offline, senão remove (foi excluído em outro dispositivo)
+  for (const proj of localProjects) {
+    if (cloudMap.has(proj.id)) continue;
+
+    const [localDirty, localUpdatedAt] = await Promise.all([
+      getDB(`board_${proj.id}_dirty`),
+      getDB(`board_${proj.id}_updated_at`),
+    ]);
+
+    if (localDirty) {
       const [items, trashItems, connections, drawings, view] = await Promise.all([
         getDB(`board_${proj.id}_items`),
         getDB(`board_${proj.id}_trash`),
@@ -137,28 +244,28 @@ export async function syncAllBoards(userId) {
         connections,
         drawings,
         view,
+        updatedAt: localUpdatedAt || new Date().toISOString(),
       });
+      mergedProjects.push(proj);
+    } else {
+      hasChanges = true;
+      await Promise.all([
+        deleteDB(`board_${proj.id}_items`),
+        deleteDB(`board_${proj.id}_trash`),
+        deleteDB(`board_${proj.id}_connections`),
+        deleteDB(`board_${proj.id}_drawings`),
+        deleteDB(`board_${proj.id}_view`),
+        deleteDB(`board_${proj.id}_updated_at`),
+        deleteDB(`board_${proj.id}_dirty`),
+      ]);
     }
-    return localProjects;
   }
 
-  // Se já existem quadros na nuvem, descarrega e guarda no IndexedDB local
-  const mergedProjects = cloudBoards.map((b) => ({
-    id: b.id,
-    name: b.name,
-    organization: b.organization || 'Geral',
-  }));
+  const projectsChanged =
+    JSON.stringify(localProjects) !== JSON.stringify(mergedProjects);
+  if (projectsChanged) hasChanges = true;
+
   await setDB('quadro_projects', mergedProjects);
 
-  for (const b of cloudBoards) {
-    await Promise.all([
-      setDB(`board_${b.id}_items`, b.items || []),
-      setDB(`board_${b.id}_trash`, b.trash_items || []),
-      setDB(`board_${b.id}_connections`, b.connections || []),
-      setDB(`board_${b.id}_drawings`, b.drawings || []),
-      setDB(`board_${b.id}_view`, b.view || { pan: { x: 0, y: 0 }, scale: 1 }),
-    ]);
-  }
-
-  return mergedProjects;
+  return { projects: mergedProjects, hasChanges };
 }
